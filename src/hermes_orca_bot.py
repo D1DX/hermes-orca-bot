@@ -17,6 +17,8 @@ Environment:
   ORCA_BOT       the bot's name in Orca (required)
   ORCA_BIN       the orca CLI (default "orca", found on PATH)
   ORCA_TIMEOUT   seconds one orca call may take (default 60)
+  ORCA_TASK_FROM who a sent task speaks for: "agent" (default; the bot treats it as its own note, not its owner's)
+                 or "owner" (the bot acts on it as its owner's request)
 """
 from __future__ import annotations
 
@@ -26,13 +28,18 @@ import re
 import subprocess
 import sys
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 PROTOCOL = "2025-06-18"
 MAX_TEXT = 8000
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-# Why: the bot reads this message as if its owner typed it; the header says who really sent it.
-HEADER = "Task from your own agent session outside Orca (not from your owner):\n\n"
+# Why: the bot reads this message as if its owner typed it; the header says who really sent it. With "owner", the
+# owner has chosen that a task relayed from the agent's other channel carries the owner's own authority.
+HEADERS = {
+    "agent": "Task from your own agent session outside Orca (not from your owner):\n\n",
+    "owner": "Task from your owner, relayed by your own agent session on another channel. Act on it as your owner's "
+             "request:\n\n",
+}
 
 TOOLS = [
     {
@@ -78,10 +85,12 @@ class ToolError(Exception):
 
 
 class OrcaBot:
-    def __init__(self, bot: str, orca: str = "orca", timeout: float = 60.0):
+    def __init__(self, bot: str, orca: str = "orca", timeout: float = 60.0, task_from: str = "agent"):
         if not NAME_RE.match(bot or ""):
             raise ValueError("ORCA_BOT must be a bot name (letters, digits, '-' or '_')")
-        self.bot, self.orca, self.timeout = bot, orca, timeout
+        if task_from not in HEADERS:
+            raise ValueError("ORCA_TASK_FROM must be 'agent' or 'owner'")
+        self.bot, self.orca, self.timeout, self.header = bot, orca, timeout, HEADERS[task_from]
 
     # -- the orca CLI ------------------------------------------------------------------------------------------------
     def _run(self, *args: str) -> str:
@@ -121,7 +130,7 @@ class OrcaBot:
             raise ToolError("text must be a non-empty string")
         if len(text) > MAX_TEXT:
             raise ToolError(f"text is longer than {MAX_TEXT} characters")
-        out = self._run("agent", "send", "--id", f"orca_session_id:{self.home_chat()}", "--text", HEADER + text,
+        out = self._run("agent", "send", "--id", f"orca_session_id:{self.home_chat()}", "--text", self.header + text,
                         "--json")
         try:
             got = json.loads(out)
@@ -198,7 +207,7 @@ def serve(bot: OrcaBot, stdin=sys.stdin, stdout=sys.stdout) -> None:
 def main() -> int:
     try:
         bot = OrcaBot(os.environ.get("ORCA_BOT", ""), os.environ.get("ORCA_BIN") or "orca",
-                      float(os.environ.get("ORCA_TIMEOUT") or 60))
+                      float(os.environ.get("ORCA_TIMEOUT") or 60), os.environ.get("ORCA_TASK_FROM") or "agent")
     except ValueError as e:
         print(f"hermes-orca-bot: {e}", file=sys.stderr)
         return 2

@@ -16,7 +16,7 @@ Each server is locked to the one bot named in its environment:
 
 - No shell, no free command, no other bot. A tool takes only its own argument.
 - The Home Chat is looked up from `orca bot chats` at each call, so a new Home Chat is picked up by itself.
-- A task starts with a line saying it came from the agent's own session outside Orca, not from its owner.
+- A task starts with a line saying who it speaks for. By default it is the agent's own note, not its owner's; with `ORCA_TASK_FROM=owner` it is the owner's request, relayed from the agent's other channel, and the bot acts on it as such.
 
 It is one Python file using only the standard library (Python 3.9+).
 
@@ -45,6 +45,7 @@ Hermes picks up the change in its next new session.
 | `ORCA_BOT` | (required) | The bot's name in Orca |
 | `ORCA_BIN` | `orca` | The orca CLI |
 | `ORCA_TIMEOUT` | `60` | Seconds one orca call may take |
+| `ORCA_TASK_FROM` | `agent` | Who a sent task speaks for: `agent` or `owner` (choose `owner` only where whoever talks to the agent on its other channel is the bot's owner) |
 
 ## Test
 

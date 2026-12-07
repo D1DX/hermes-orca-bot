@@ -84,9 +84,16 @@ class Tools(Base):
         send = self.calls()[-1]
         self.assertEqual(send[:4], ["agent", "send", "--id", "orca_session_id:home-1"])
         self.assertEqual(send[4], "--text")
-        self.assertTrue(send[5].startswith(hob.HEADER))
+        self.assertTrue(send[5].startswith(hob.HEADERS["agent"]))
         self.assertTrue(send[5].endswith("--all please tidy"))
         self.assertEqual(send[6:], ["--json"])
+
+    def test_task_from_owner_uses_the_owner_header(self):
+        self.bot = hob.OrcaBot("MyBot", self.orca, task_from="owner")
+        self.call("send_task", {"text": "hi"})
+        self.assertTrue(self.calls()[-1][5].startswith(hob.HEADERS["owner"]))
+        with self.assertRaises(ValueError):
+            hob.OrcaBot("MyBot", self.orca, task_from="anyone")
 
     def test_list_items_names_only_its_own_bot(self):
         text, err = self.call("list_items")
