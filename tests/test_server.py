@@ -35,6 +35,8 @@ elif a[:2] == ["agent", "read"]:
     print("state: done\nassistant: hello from " + a[3])
 elif a[:2] == ["agent", "send"]:
     print(json.dumps({"ok": True, "result": {"accepted": True, "requestId": "req-1"}}))
+elif a[:3] == ["bot", "item", "add"]:
+    print(json.dumps({"ok": True, "result": {"item": {"number": 2}}}))
 elif a[:3] == ["bot", "item", "list"]:
     print("#1 Planned  Tidy the docs")
 else:
@@ -103,6 +105,23 @@ class Tools(Base):
         self.call("list_items", {"all": True})
         self.assertEqual(self.calls()[-1], ["bot", "item", "list", "--bot", "MyBot", "--all"])
 
+    def test_add_item_makes_an_item_for_its_own_bot(self):
+        text, err = self.call("add_item", {"title": "Test", "description": "d", "done_means": "m",
+                                           "status": "planned", "links": ["https://example.com"]})
+        self.assertFalse(err)
+        self.assertIn('"number": 2', text)
+        self.assertEqual(self.calls(), [["bot", "item", "add", "--for", "bot:MyBot", "--title", "Test",
+                                         "--description", "d", "--done-means", "m", "--status", "planned",
+                                         "--link", "https://example.com", "--json"]])
+
+    def test_add_item_refuses_bad_fields_before_orca_runs(self):
+        for args in [{}, {"title": " "}, {"title": "--bot x"}, {"title": "t", "status": "done"},
+                     {"title": "t", "links": "x"}, {"title": "t", "links": ["-x"]}, {"title": "t", "for": "bot:X"},
+                     {"title": "t", "description": "-d"}]:
+            _, err = self.call("add_item", args)
+            self.assertTrue(err, args)
+        self.assertEqual(self.calls(), [])
+
     def test_no_other_bot_or_command_can_be_named(self):
         for name, args in [("list_items", {"bot": "Other"}), ("read_chat", {"id": "x"}),
                            ("send_task", {"text": "hi", "chat": "x"}), ("run", {"cmd": "ls"})]:
@@ -155,7 +174,7 @@ class Protocol(Base):
         got = [json.loads(x) for x in out.getvalue().splitlines()]
         self.assertEqual([g.get("id") for g in got], [1, 2, 3, None])
         self.assertEqual(got[0]["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual([t["name"] for t in got[1]["result"]["tools"]], ["read_chat", "send_task", "list_items"])
+        self.assertEqual([t["name"] for t in got[1]["result"]["tools"]], ["read_chat", "send_task", "list_items", "add_item"])
         self.assertEqual(got[2]["error"]["code"], -32601)
         self.assertEqual(got[3]["error"]["code"], -32700)
 

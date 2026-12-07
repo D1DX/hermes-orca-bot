@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""hermes-orca-bot — three MCP tools that let an agent reach its own Orca bot from outside Orca.
+"""hermes-orca-bot — four MCP tools that let an agent reach its own Orca bot from outside Orca.
 
 An Orca bot that runs on Hermes has Orca's tools only inside its Orca chats. The same agent talking on another
-channel (Telegram, the CLI, …) cannot see or use that side of itself. This stdio MCP server gives it three tools,
+channel (Telegram, the CLI, …) cannot see or use that side of itself. This stdio MCP server gives it four tools,
 each locked to the one bot named in its own environment:
 
   read_chat    the last N entries of the bot's Orca Home Chat      (orca agent read <home chat>)
   send_task    a message into the bot's Home Chat; Orca wakes the bot there and it works with its Orca tools
                                                                     (orca agent send <home chat> <text>)
   list_items   the bot's open items                                (orca bot item list --bot <name>)
+  add_item     a new item for the bot; Orca puts it in the bot's Home Chat and notifies it
+                                                                    (orca bot item add --for bot:<name>)
 
 The Home Chat is looked up at each call from `orca bot chats --bot <name> --json`, never stored. No shell is used,
 no other bot can be named, and no other `orca` command can be run. Standard library only.
@@ -28,7 +30,7 @@ import re
 import subprocess
 import sys
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 PROTOCOL = "2025-06-18"
 MAX_TEXT = 8000
@@ -77,11 +79,40 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "add_item",
+        "description": "Add an item (a deliverable or decision you track for your owner) to your own Orca item list. "
+                       "Orca puts it in your Orca Home Chat and notifies you there.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The item's title"},
+                "description": {"type": "string", "maxLength": MAX_TEXT, "description": "Markdown details"},
+                "done_means": {"type": "string", "maxLength": 2000, "description": "When the item counts as done"},
+                "status": {"type": "string", "enum": ["planned", "in-progress"], "default": "planned"},
+                "links": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1},
+                          "description": "PR URLs, URLs or files the item links"},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
 class ToolError(Exception):
     """A failure the agent should read as the tool's answer."""
+
+
+def _text(name: str, value, limit: int) -> str:
+    """A non-empty string that cannot be read as a flag."""
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{name} must be a non-empty string")
+    if len(value) > limit:
+        raise ToolError(f"{name} is longer than {limit} characters")
+    if value.lstrip().startswith("-"):
+        raise ToolError(f"{name} must not start with '-'")
+    return value
 
 
 class OrcaBot:
@@ -144,11 +175,29 @@ class OrcaBot:
             raise ToolError("all must be true or false")
         return self._run("bot", "item", "list", "--bot", self.bot, *(["--all"] if all else []))
 
+    def add_item(self, title: str = "", description: str | None = None, done_means: str | None = None,
+                 status: str = "planned", links: list | None = None) -> str:
+        args = ["bot", "item", "add", "--for", f"bot:{self.bot}", "--title", _text("title", title, 200)]
+        if description is not None:
+            args += ["--description", _text("description", description, MAX_TEXT)]
+        if done_means is not None:
+            args += ["--done-means", _text("done_means", done_means, 2000)]
+        if status not in ("planned", "in-progress"):
+            raise ToolError("status must be planned or in-progress")
+        args += ["--status", status]
+        if links is not None:
+            if not isinstance(links, list) or len(links) > 20:
+                raise ToolError("links must be a list of at most 20 strings")
+            for link in links:
+                args += ["--link", _text("a link", link, 2000)]
+        return self._run(*args, "--json")
+
     def call(self, name: str, args: dict) -> str:
         if not isinstance(args, dict):
             raise ToolError("arguments must be an object")
         tool = {"read_chat": (self.read_chat, {"limit"}), "send_task": (self.send_task, {"text"}),
-                "list_items": (self.list_items, {"all"})}.get(name)
+                "list_items": (self.list_items, {"all"}),
+                "add_item": (self.add_item, {"title", "description", "done_means", "status", "links"})}.get(name)
         if not tool:
             raise ToolError(f"no tool named {name!r}")
         fn, allowed = tool

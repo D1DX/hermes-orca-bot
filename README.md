@@ -4,13 +4,14 @@ Let a Hermes agent reach its own Orca bot from any channel.
 
 An agent that runs as an Orca bot has Orca's tools only inside its Orca chats. When you talk to the same agent somewhere else, such as Telegram, it can't see what its Orca side is doing or hand it work.
 
-`hermes-orca-bot` is a small stdio MCP server that gives the agent three tools:
+`hermes-orca-bot` is a small stdio MCP server that gives the agent four tools:
 
 | Tool | What it does | Runs |
 |---|---|---|
 | `read_chat` | Reads the newest entries of the bot's Orca Home Chat | `orca agent read <home chat> --limit N` |
 | `send_task` | Sends a task into the bot's Home Chat. Orca wakes the bot there, and it works with its Orca tools | `orca agent send <home chat> <text>` |
 | `list_items` | Lists the bot's open items (`all: true` adds closed ones) | `orca bot item list --bot <name>` |
+| `add_item` | Adds an item (title, description, done-means, status, links) to the bot's list. Orca puts it in the bot's Home Chat and notifies the bot | `orca bot item add --for bot:<name>` |
 
 Each server is locked to the one bot named in its environment:
 
