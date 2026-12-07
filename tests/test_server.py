@@ -175,6 +175,7 @@ class Protocol(Base):
         self.assertEqual([g.get("id") for g in got], [1, 2, 3, None])
         self.assertEqual(got[0]["result"]["protocolVersion"], "2025-03-26")
         self.assertEqual([t["name"] for t in got[1]["result"]["tools"]], ["read_chat", "send_task", "list_items", "add_item"])
+        self.assertEqual(got[1]["result"]["ttlMs"], hob.TOOLS_TTL_MS)
         self.assertEqual(got[2]["error"]["code"], -32601)
         self.assertEqual(got[3]["error"]["code"], -32700)
 

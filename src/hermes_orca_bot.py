@@ -30,10 +30,11 @@ import re
 import subprocess
 import sys
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 PROTOCOL = "2025-06-18"
 MAX_TEXT = 8000
+TOOLS_TTL_MS = 3600000
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 # Why: the bot reads this message as if its owner typed it; the header says who really sent it. With "owner", the
 # owner has chosen that a task relayed from the agent's other channel carries the owner's own authority.
@@ -222,7 +223,8 @@ def handle(bot: OrcaBot, msg: dict) -> dict | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+        # Why: a client that caches tool lists (SEP-2549) re-reads ours within the hour, so a new tool reaches it.
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS, "ttlMs": TOOLS_TTL_MS}}
     if method == "tools/call":
         p = msg.get("params") or {}
         try:
