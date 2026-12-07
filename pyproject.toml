@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-orca-bot"
-version = "1.2.1"
-description = "Four MCP tools that let a Hermes agent read and task its own Orca bot from any channel"
+version = "1.3.0"
+description = "Three MCP tools that let a Hermes agent read and task its own Orca bot from any channel"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"

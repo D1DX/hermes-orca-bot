@@ -35,8 +35,6 @@ elif a[:2] == ["agent", "read"]:
     print("state: done\nassistant: hello from " + a[3])
 elif a[:2] == ["agent", "send"]:
     print(json.dumps({"ok": True, "result": {"accepted": True, "requestId": "req-1"}}))
-elif a[:3] == ["bot", "item", "add"]:
-    print(json.dumps({"ok": True, "result": {"item": {"number": 2}}}))
 elif a[:3] == ["bot", "item", "list"]:
     print("#1 Planned  Tidy the docs")
 else:
@@ -86,14 +84,11 @@ class Tools(Base):
         send = self.calls()[-1]
         self.assertEqual(send[:4], ["agent", "send", "--id", "orca_session_id:home-1"])
         self.assertEqual(send[4], "--text")
-        self.assertTrue(send[5].startswith(hob.HEADERS["agent"]))
+        self.assertTrue(send[5].startswith(hob.AGENT_HEADER))
         self.assertTrue(send[5].endswith("--all please tidy"))
         self.assertEqual(send[6:], ["--json"])
 
-    def test_task_from_owner_uses_the_owner_header(self):
-        self.bot = hob.OrcaBot("MyBot", self.orca, task_from="owner")
-        self.call("send_task", {"text": "hi"})
-        self.assertTrue(self.calls()[-1][5].startswith(hob.HEADERS["owner"]))
+    def test_task_from_is_checked(self):
         with self.assertRaises(ValueError):
             hob.OrcaBot("MyBot", self.orca, task_from="anyone")
 
@@ -105,21 +100,27 @@ class Tools(Base):
         self.call("list_items", {"all": True})
         self.assertEqual(self.calls()[-1], ["bot", "item", "list", "--bot", "MyBot", "--all"])
 
-    def test_add_item_makes_an_item_for_its_own_bot(self):
-        text, err = self.call("add_item", {"title": "Test", "description": "d", "done_means": "m",
-                                           "status": "planned", "links": ["https://example.com"]})
+    def test_owner_words_are_quoted_for_the_bot_to_check(self):
+        self.bot = hob.OrcaBot("MyBot", self.orca, task_from="owner")
+        _, err = self.call("send_task", {"text": "Add an item", "owner_words": "add  this\nto my list"})
         self.assertFalse(err)
-        self.assertIn('"number": 2', text)
-        self.assertEqual(self.calls(), [["bot", "item", "add", "--for", "bot:MyBot", "--title", "Test",
-                                         "--description", "d", "--done-means", "m", "--status", "planned",
-                                         "--link", "https://example.com", "--json"]])
+        sent = self.calls()[-1][5]
+        self.assertIn("> add this to my list", sent)
+        self.assertIn("session_search", sent)
+        self.assertTrue(sent.endswith("Add an item"))
 
-    def test_add_item_refuses_bad_fields_before_orca_runs(self):
-        for args in [{}, {"title": " "}, {"title": "--bot x"}, {"title": "t", "status": "done"},
-                     {"title": "t", "links": "x"}, {"title": "t", "links": ["-x"]}, {"title": "t", "for": "bot:X"},
-                     {"title": "t", "description": "-d"}]:
-            _, err = self.call("add_item", args)
-            self.assertTrue(err, args)
+    def test_without_owner_words_or_owner_mode_the_task_is_the_agents_own(self):
+        self.bot = hob.OrcaBot("MyBot", self.orca, task_from="owner")
+        self.call("send_task", {"text": "hi"})
+        self.assertTrue(self.calls()[-1][5].startswith(hob.AGENT_HEADER))
+        self.bot = hob.OrcaBot("MyBot", self.orca)
+        self.call("send_task", {"text": "hi", "owner_words": "do it"})
+        self.assertTrue(self.calls()[-1][5].startswith(hob.AGENT_HEADER))
+
+    def test_bad_owner_words_are_refused(self):
+        for w in ["  ", 5, "x" * 2001]:
+            _, err = self.call("send_task", {"text": "hi", "owner_words": w})
+            self.assertTrue(err, w)
         self.assertEqual(self.calls(), [])
 
     def test_no_other_bot_or_command_can_be_named(self):
@@ -174,7 +175,7 @@ class Protocol(Base):
         got = [json.loads(x) for x in out.getvalue().splitlines()]
         self.assertEqual([g.get("id") for g in got], [1, 2, 3, None])
         self.assertEqual(got[0]["result"]["protocolVersion"], "2025-03-26")
-        self.assertEqual([t["name"] for t in got[1]["result"]["tools"]], ["read_chat", "send_task", "list_items", "add_item"])
+        self.assertEqual([t["name"] for t in got[1]["result"]["tools"]], ["read_chat", "send_task", "list_items"])
         self.assertEqual(got[1]["result"]["ttlMs"], hob.TOOLS_TTL_MS)
         self.assertEqual(got[2]["error"]["code"], -32601)
         self.assertEqual(got[3]["error"]["code"], -32700)

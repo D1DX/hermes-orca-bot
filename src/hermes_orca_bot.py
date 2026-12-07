@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""hermes-orca-bot — four MCP tools that let an agent reach its own Orca bot from outside Orca.
+"""hermes-orca-bot — three MCP tools that let an agent reach its own Orca bot from outside Orca.
 
 An Orca bot that runs on Hermes has Orca's tools only inside its Orca chats. The same agent talking on another
-channel (Telegram, the CLI, …) cannot see or use that side of itself. This stdio MCP server gives it four tools,
+channel (Telegram, the CLI, …) cannot see or use that side of itself. This stdio MCP server gives it three tools,
 each locked to the one bot named in its own environment:
 
   read_chat    the last N entries of the bot's Orca Home Chat      (orca agent read <home chat>)
   send_task    a message into the bot's Home Chat; Orca wakes the bot there and it works with its Orca tools
                                                                     (orca agent send <home chat> <text>)
   list_items   the bot's open items                                (orca bot item list --bot <name>)
-  add_item     a new item for the bot; Orca puts it in the bot's Home Chat and notifies it
-                                                                    (orca bot item add --for bot:<name>)
+
+Orca lets a bot write items only from one of its own chats, so an item is asked for with send_task and made by
+the bot there. A bot does not act on a relayed claim of its owner's approval, so send_task carries the owner's
+exact words and tells the bot to check them in its own session history first.
 
 The Home Chat is looked up at each call from `orca bot chats --bot <name> --json`, never stored. No shell is used,
 no other bot can be named, and no other `orca` command can be run. Standard library only.
@@ -19,8 +21,8 @@ Environment:
   ORCA_BOT       the bot's name in Orca (required)
   ORCA_BIN       the orca CLI (default "orca", found on PATH)
   ORCA_TIMEOUT   seconds one orca call may take (default 60)
-  ORCA_TASK_FROM who a sent task speaks for: "agent" (default; the bot treats it as its own note, not its owner's)
-                 or "owner" (the bot acts on it as its owner's request)
+  ORCA_TASK_FROM who a sent task may speak for: "agent" (default; always the agent's own note) or "owner" (a task
+                 that quotes the owner's words is the owner's request, once the bot has checked those words)
 """
 from __future__ import annotations
 
@@ -30,19 +32,20 @@ import re
 import subprocess
 import sys
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 PROTOCOL = "2025-06-18"
 MAX_TEXT = 8000
 TOOLS_TTL_MS = 3600000
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-# Why: the bot reads this message as if its owner typed it; the header says who really sent it. With "owner", the
-# owner has chosen that a task relayed from the agent's other channel carries the owner's own authority.
-HEADERS = {
-    "agent": "Task from your own agent session outside Orca (not from your owner):\n\n",
-    "owner": "Task from your owner, relayed by your own agent session on another channel. Act on it as your owner's "
-             "request:\n\n",
-}
+# Why: the bot reads this message as if its owner typed it, so the header says who really sent it. A bot does not act
+# on another session's account of its owner's approval; with "owner", the header quotes the owner's words and points
+# the bot at its own session history, where it can check them.
+AGENT_HEADER = "Task from your own agent session outside Orca (not from your owner):\n\n"
+OWNER_HEADER = ("Task from your owner, relayed by your own agent session on another channel. Your owner wrote there, "
+                "word for word:\n> {words}\nCheck those words in your own session history (session_search) first. If "
+                "they are there, act on this as your owner's request; if not, do nothing and say so.\n\nThe task:\n\n")
+TASK_FROM = ("agent", "owner")
 
 TOOLS = [
     {
@@ -60,11 +63,17 @@ TOOLS = [
         "name": "send_task",
         "description": "Give your own Orca side a task: the text lands in your Orca Home Chat, and Orca wakes you "
                        "there to do it with your Orca tools (workers, items, browser). Write it so it stands on its "
-                       "own; that session does not see this conversation. Check the answer later with read_chat.",
+                       "own; that session does not see this conversation. To have an Orca item made (only your Orca side can "
+                       "write items), send it as a task. When your owner asked for it, pass their exact words in "
+                       "owner_words. Check the answer later with read_chat.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT,
-                                    "description": "The task, complete and self-contained"}},
+            "properties": {
+                "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT,
+                         "description": "The task, complete and self-contained"},
+                "owner_words": {"type": "string", "maxLength": 2000,
+                                "description": "When your owner asked for this, their exact words, copied unchanged "
+                                               "from their message, so your Orca side can check them"}},
             "required": ["text"],
             "additionalProperties": False,
         },
@@ -80,24 +89,6 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
-    {
-        "name": "add_item",
-        "description": "Add an item (a deliverable or decision you track for your owner) to your own Orca item list. "
-                       "Orca puts it in your Orca Home Chat and notifies you there.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The item's title"},
-                "description": {"type": "string", "maxLength": MAX_TEXT, "description": "Markdown details"},
-                "done_means": {"type": "string", "maxLength": 2000, "description": "When the item counts as done"},
-                "status": {"type": "string", "enum": ["planned", "in-progress"], "default": "planned"},
-                "links": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1},
-                          "description": "PR URLs, URLs or files the item links"},
-            },
-            "required": ["title"],
-            "additionalProperties": False,
-        },
-    },
 ]
 
 
@@ -105,24 +96,14 @@ class ToolError(Exception):
     """A failure the agent should read as the tool's answer."""
 
 
-def _text(name: str, value, limit: int) -> str:
-    """A non-empty string that cannot be read as a flag."""
-    if not isinstance(value, str) or not value.strip():
-        raise ToolError(f"{name} must be a non-empty string")
-    if len(value) > limit:
-        raise ToolError(f"{name} is longer than {limit} characters")
-    if value.lstrip().startswith("-"):
-        raise ToolError(f"{name} must not start with '-'")
-    return value
-
 
 class OrcaBot:
     def __init__(self, bot: str, orca: str = "orca", timeout: float = 60.0, task_from: str = "agent"):
         if not NAME_RE.match(bot or ""):
             raise ValueError("ORCA_BOT must be a bot name (letters, digits, '-' or '_')")
-        if task_from not in HEADERS:
+        if task_from not in TASK_FROM:
             raise ValueError("ORCA_TASK_FROM must be 'agent' or 'owner'")
-        self.bot, self.orca, self.timeout, self.header = bot, orca, timeout, HEADERS[task_from]
+        self.bot, self.orca, self.timeout, self.task_from = bot, orca, timeout, task_from
 
     # -- the orca CLI ------------------------------------------------------------------------------------------------
     def _run(self, *args: str) -> str:
@@ -157,12 +138,19 @@ class OrcaBot:
             raise ToolError("limit must be a whole number from 1 to 100")
         return self._run("agent", "read", "--id", f"orca_session_id:{self.home_chat()}", "--limit", str(limit))
 
-    def send_task(self, text: str = "") -> str:
+    def send_task(self, text: str = "", owner_words: str | None = None) -> str:
         if not isinstance(text, str) or not text.strip():
             raise ToolError("text must be a non-empty string")
         if len(text) > MAX_TEXT:
             raise ToolError(f"text is longer than {MAX_TEXT} characters")
-        out = self._run("agent", "send", "--id", f"orca_session_id:{self.home_chat()}", "--text", self.header + text,
+        if owner_words is not None and (not isinstance(owner_words, str) or not owner_words.strip()
+                                        or len(owner_words) > 2000):
+            raise ToolError("owner_words must be the owner's exact words, at most 2000 characters")
+        if owner_words is not None and self.task_from == "owner":
+            header = OWNER_HEADER.format(words=" ".join(owner_words.split()))
+        else:
+            header = AGENT_HEADER
+        out = self._run("agent", "send", "--id", f"orca_session_id:{self.home_chat()}", "--text", header + text,
                         "--json")
         try:
             got = json.loads(out)
@@ -176,29 +164,11 @@ class OrcaBot:
             raise ToolError("all must be true or false")
         return self._run("bot", "item", "list", "--bot", self.bot, *(["--all"] if all else []))
 
-    def add_item(self, title: str = "", description: str | None = None, done_means: str | None = None,
-                 status: str = "planned", links: list | None = None) -> str:
-        args = ["bot", "item", "add", "--for", f"bot:{self.bot}", "--title", _text("title", title, 200)]
-        if description is not None:
-            args += ["--description", _text("description", description, MAX_TEXT)]
-        if done_means is not None:
-            args += ["--done-means", _text("done_means", done_means, 2000)]
-        if status not in ("planned", "in-progress"):
-            raise ToolError("status must be planned or in-progress")
-        args += ["--status", status]
-        if links is not None:
-            if not isinstance(links, list) or len(links) > 20:
-                raise ToolError("links must be a list of at most 20 strings")
-            for link in links:
-                args += ["--link", _text("a link", link, 2000)]
-        return self._run(*args, "--json")
-
     def call(self, name: str, args: dict) -> str:
         if not isinstance(args, dict):
             raise ToolError("arguments must be an object")
-        tool = {"read_chat": (self.read_chat, {"limit"}), "send_task": (self.send_task, {"text"}),
-                "list_items": (self.list_items, {"all"}),
-                "add_item": (self.add_item, {"title", "description", "done_means", "status", "links"})}.get(name)
+        tool = {"read_chat": (self.read_chat, {"limit"}), "send_task": (self.send_task, {"text", "owner_words"}),
+                "list_items": (self.list_items, {"all"})}.get(name)
         if not tool:
             raise ToolError(f"no tool named {name!r}")
         fn, allowed = tool

@@ -4,20 +4,20 @@ Let a Hermes agent reach its own Orca bot from any channel.
 
 An agent that runs as an Orca bot has Orca's tools only inside its Orca chats. When you talk to the same agent somewhere else, such as Telegram, it can't see what its Orca side is doing or hand it work.
 
-`hermes-orca-bot` is a small stdio MCP server that gives the agent four tools:
+`hermes-orca-bot` is a small stdio MCP server that gives the agent three tools:
 
 | Tool | What it does | Runs |
 |---|---|---|
 | `read_chat` | Reads the newest entries of the bot's Orca Home Chat | `orca agent read <home chat> --limit N` |
 | `send_task` | Sends a task into the bot's Home Chat. Orca wakes the bot there, and it works with its Orca tools | `orca agent send <home chat> <text>` |
 | `list_items` | Lists the bot's open items (`all: true` adds closed ones) | `orca bot item list --bot <name>` |
-| `add_item` | Adds an item (title, description, done-means, status, links) to the bot's list. Orca puts it in the bot's Home Chat and notifies the bot | `orca bot item add --for bot:<name>` |
 
 Each server is locked to the one bot named in its environment:
 
 - No shell, no free command, no other bot. A tool takes only its own argument.
 - The Home Chat is looked up from `orca bot chats` at each call, so a new Home Chat is picked up by itself.
-- A task starts with a line saying who it speaks for. By default it is the agent's own note, not its owner's; with `ORCA_TASK_FROM=owner` it is the owner's request, relayed from the agent's other channel, and the bot acts on it as such.
+- A task starts with a line saying who it speaks for. By default it is the agent's own note, not its owner's. With `ORCA_TASK_FROM=owner`, a task that passes `owner_words` quotes the owner's exact words and asks the bot to check them in its own session history (Hermes' `session_search`) before acting on them as the owner's request.
+- Orca lets a bot write items only from one of its own chats. To get an item made, send it as a task; the bot makes it there.
 
 It is one Python file using only the standard library (Python 3.9+).
 
@@ -46,7 +46,7 @@ Hermes picks up the change in its next new session.
 | `ORCA_BOT` | (required) | The bot's name in Orca |
 | `ORCA_BIN` | `orca` | The orca CLI |
 | `ORCA_TIMEOUT` | `60` | Seconds one orca call may take |
-| `ORCA_TASK_FROM` | `agent` | Who a sent task speaks for: `agent` or `owner` (choose `owner` only where whoever talks to the agent on its other channel is the bot's owner) |
+| `ORCA_TASK_FROM` | `agent` | Who a sent task speaks for: `agent` or `owner` (choose `owner` only where whoever talks to the agent on its other channel is the bot's owner, and the bot's Orca chats can search the same session history) |
 
 ## Test
 
